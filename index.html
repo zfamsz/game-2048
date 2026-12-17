@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>2048</title>
+<style>
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#faf3e3;color:#5b4a36;display:flex;flex-direction:column;align-items:center;min-height:100dvh}
+  header{width:min(480px,100%);display:flex;justify-content:space-between;align-items:center;padding:12px 16px 4px;gap:8px}
+  h1{font-size:30px;margin:0;color:#8a6d3b}
+  .btns{display:flex;gap:8px}
+  button{font:inherit;border:0;border-radius:999px;padding:8px 14px;background:#e8a33d;color:#fff;font-weight:700;cursor:pointer}
+  button.ghost{background:#e7dcc4;color:#5b4a36}
+  #hud{width:min(480px,100%);display:flex;gap:8px;padding:8px 16px;font-size:14px}
+  #hud div{flex:1;background:#e7dcc4;border-radius:12px;padding:8px;text-align:center}
+  #hud b{display:block;font-size:18px}
+  #msg{width:min(480px,100%);padding:0 16px 4px;text-align:center;min-height:22px;font-weight:700;color:#c0392b}
+  #boardWrap{width:min(480px,100%);padding:4px 16px}
+  #board{position:relative;background:#bbada0;border-radius:14px;padding:10px;display:grid;grid-template-columns:repeat(4,1fr);gap:10px;touch-action:none;aspect-ratio:1}
+  .cell{background:rgba(238,228,218,.35);border-radius:10px;display:flex;align-items:center;justify-content:center;font-weight:800;aspect-ratio:1;user-select:none}
+  .tile{transition:transform .08s}
+  #pad{width:min(480px,100%);display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:12px 16px 4px}
+  #pad button{padding:14px 0;font-size:20px;background:#e7dcc4;color:#5b4a36}
+  #pad .spacer{visibility:hidden}
+  footer{padding:8px 16px 14px;font-size:12px;color:#a08b6d;text-align:center}
+</style>
+</head>
+<body>
+<header>
+  <h1>2048</h1>
+  <div class="btns">
+    <button id="mute" class="ghost" type="button" aria-label="Suara">🔊</button>
+    <button id="lang" class="ghost" type="button">EN</button>
+    <button id="restart" type="button">Baru</button>
+  </div>
+</header>
+<div id="hud">
+  <div><span data-i="score">Skor</span><b id="score">0</b></div>
+  <div><span data-i="best">Terbaik</span><b id="best">0</b></div>
+</div>
+<div id="msg"></div>
+<div id="boardWrap"><div id="board"></div></div>
+<div id="pad">
+  <span class="spacer"></span><button data-dir="up" type="button">⬆</button><span class="spacer"></span>
+  <button data-dir="left" type="button">⬅</button><button data-dir="down" type="button">⬇</button><button data-dir="right" type="button">➡</button>
+</div>
+<footer id="foot">Geser papan, tombol panah, atau keyboard. Gabungkan angka yang sama sampai 2048!</footer>
+<script>
+"use strict";
+const T = {
+  id:{score:"Skor",best:"Terbaik",restart:"Baru",
+      foot:"Geser papan, tombol panah, atau keyboard. Gabungkan angka yang sama sampai 2048!",
+      win:"Kamu sampai 2048! Boleh lanjut main 🎉", over:"Tidak ada gerakan lagi. Game over!",
+      final:s=>"Skor akhir kamu "+s+"."},
+  en:{score:"Score",best:"Best",restart:"New",
+      foot:"Swipe the board, use the arrow buttons, or your keyboard. Merge equal numbers up to 2048!",
+      win:"You reached 2048! Keep playing 🎉", over:"No moves left. Game over!",
+      final:s=>"Your final score is "+s+"."}
+};
+let lang = localStorage.getItem("g2048-lang") || "id";
+let muted = localStorage.getItem("g2048-muted") === "1";
+const $ = id => document.getElementById(id);
+
+// --- Suara WebAudio (tanpa file eksternal) ---
+let AC = null;
+function audio(){
+  if(!AC){ try{ AC = new (window.AudioContext || window.webkitAudioContext)(); }catch(e){} }
+  if(AC && AC.state === "suspended") AC.resume();
+  return AC;
+}
+function tone(freq, dur, type, vol, slideTo, delay){
+  if(muted) return;
+  const ac = audio(); if(!ac) return;
+  const t0 = ac.currentTime + (delay || 0);
+  const o = ac.createOscillator(), g = ac.createGain();
+  o.type = type || "sine";
+  o.frequency.setValueAtTime(freq, t0);
+  if(slideTo) o.frequency.exponentialRampToValueAtTime(Math.max(30, slideTo), t0 + dur);
+  g.gain.setValueAtTime(vol || 0.10, t0);
+  g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+  o.connect(g); g.connect(ac.destination);
+  o.start(t0); o.stop(t0 + dur + 0.02);
+}
+const sfx = {
+  slide(){ tone(300, 0.09, "sine", 0.07, 420); },
+  merge(v){ const base = 440 + Math.min(660, Math.log2(v) * 55);
+            tone(base, 0.12, "triangle", 0.14); tone(base*1.5, 0.16, "triangle", 0.12, null, 0.07); },
+  win(){ [523,659,784,1046].forEach((f,i) => tone(f, 0.22, "triangle", 0.14, null, i*0.13)); },
+  over(){ tone(330, 0.3, "sawtooth", 0.10, 165); tone(220, 0.45, "sawtooth", 0.10, 110, 0.22); },
+  start(){ tone(440, 0.10, "triangle", 0.10); tone(660, 0.12, "triangle", 0.10, null, 0.09); }
+};
+
+const COLORS = {
+  2:["#eee4da","#776e65"], 4:["#ede0c8","#776e65"], 8:["#f2b179","#ffffff"],
+  16:["#f59563","#ffffff"], 32:["#f67c5f","#ffffff"], 64:["#f65e3b","#ffffff"],
+  128:["#edcf72","#ffffff"], 256:["#edcc61","#ffffff"], 512:["#edc850","#ffffff"],
+  1024:["#edc53f","#ffffff"], 2048:["#edc22e","#ffffff"]
+};
+let grid, score, won, over;
+let best = +(localStorage.getItem("g2048-best") || 0);
+const boardEl = $("board");
+const cells = [];
+for(let i=0;i<16;i++){
+  const d = document.createElement("div");
+  d.className = "cell";
+  boardEl.appendChild(d);
+  cells.push(d);
+}
+function emptyCells(){
+  const out = [];
+  for(let r=0;r<4;r++) for(let c=0;c<4;c++) if(!grid[r][c]) out.push([r,c]);
+  return out;
+}
+function addTile(){
+  const e = emptyCells();
+  if(!e.length) return;
+  const [r,c] = e[Math.floor(Math.random()*e.length)];
+  grid[r][c] = Math.random() < 0.9 ? 2 : 4;
+}
+function newGame(){
+  grid = Array.from({length:4}, () => [0,0,0,0]);
+  score = 0; won = false; over = false;
+  addTile(); addTile();
+  $("msg").textContent = "";
+  render();
+}
+function render(){
+  for(let r=0;r<4;r++) for(let c=0;c<4;c++){
+    const v = grid[r][c], el = cells[r*4+c];
+    el.textContent = v || "";
+    if(v){
+      const [bg, fg] = COLORS[v] || ["#3c3a32","#ffffff"];
+      el.style.background = bg; el.style.color = fg;
+      el.style.fontSize = v < 100 ? "34px" : v < 1000 ? "28px" : "22px";
+      el.classList.add("tile");
+    } else {
+      el.style.background = "rgba(238,228,218,.35)";
+      el.classList.remove("tile");
+    }
+  }
+  $("score").textContent = score;
+  $("best").textContent = best;
+}
+function slideRow(row){
+  const nums = row.filter(v => v);
+  const out = [];
+  let gained = 0, merged = [];
+  for(let i=0;i<nums.length;i++){
+    if(nums[i] === nums[i+1]){
+      const v = nums[i]*2;
+      out.push(v); gained += v; merged.push(v); i++;
+    } else out.push(nums[i]);
+  }
+  while(out.length < 4) out.push(0);
+  return {row: out, gained, merged};
+}
+function move(dir){
+  if(over) return;
+  audio();
+  let changed = false, gainedTotal = 0, mergedAll = [];
+  const get = (r,c) => grid[r][c];
+  for(let i=0;i<4;i++){
+    let line;
+    if(dir === "left")  line = [get(i,0),get(i,1),get(i,2),get(i,3)];
+    if(dir === "right") line = [get(i,3),get(i,2),get(i,1),get(i,0)];
+    if(dir === "up")    line = [get(0,i),get(1,i),get(2,i),get(3,i)];
+    if(dir === "down")  line = [get(3,i),get(2,i),get(1,i),get(0,i)];
+    const res = slideRow(line);
+    gainedTotal += res.gained;
+    mergedAll = mergedAll.concat(res.merged);
+    for(let j=0;j<4;j++){
+      const v = res.row[j];
+      let r, c;
+      if(dir === "left"){ r=i; c=j; }
+      if(dir === "right"){ r=i; c=3-j; }
+      if(dir === "up"){ r=j; c=i; }
+      if(dir === "down"){ r=3-j; c=i; }
+      if(grid[r][c] !== v) changed = true;
+      grid[r][c] = v;
+    }
+  }
+  if(!changed) return;
+  score += gainedTotal;
+  if(score > best){ best = score; localStorage.setItem("g2048-best", best); }
+  addTile();
+  if(mergedAll.length) sfx.merge(Math.max.apply(null, mergedAll));
+  else sfx.slide();
+  if(!won && grid.some(row => row.includes(2048))){
+    won = true;
+    $("msg").textContent = T[lang].win;
+    sfx.win();
+  }
+  if(!canMove()){
+    over = true;
+    $("msg").textContent = T[lang].over + " " + T[lang].final(score);
+    sfx.over();
+  }
+  render();
+}
+function canMove(){
+  if(emptyCells().length) return true;
+  for(let r=0;r<4;r++) for(let c=0;c<4;c++){
+    if(c < 3 && grid[r][c] === grid[r][c+1]) return true;
+    if(r < 3 && grid[r][c] === grid[r+1][c]) return true;
+  }
+  return false;
+}
+function applyLang(){
+  document.documentElement.lang = lang;
+  document.querySelectorAll("[data-i]").forEach(el => el.textContent = T[lang][el.dataset.i]);
+  $("lang").textContent = lang === "id" ? "EN" : "ID";
+  $("mute").textContent = muted ? "🔇" : "🔊";
+  $("restart").textContent = T[lang].restart;
+  $("foot").textContent = T[lang].foot;
+  if(over) $("msg").textContent = T[lang].over + " " + T[lang].final(score);
+  else if(won) $("msg").textContent = T[lang].win;
+}
+// swipe
+let tx = 0, ty = 0;
+boardEl.addEventListener("pointerdown", e => { tx = e.clientX; ty = e.clientY; audio(); });
+boardEl.addEventListener("pointerup", e => {
+  const dx = e.clientX - tx, dy = e.clientY - ty;
+  if(Math.max(Math.abs(dx), Math.abs(dy)) < 24) return;
+  if(Math.abs(dx) > Math.abs(dy)) move(dx > 0 ? "right" : "left");
+  else move(dy > 0 ? "down" : "up");
+});
+document.querySelectorAll("#pad button").forEach(b =>
+  b.addEventListener("click", () => move(b.dataset.dir)));
+addEventListener("keydown", e => {
+  const map = {ArrowLeft:"left", ArrowRight:"right", ArrowUp:"up", ArrowDown:"down",
+               a:"left", d:"right", w:"up", s:"down"};
+  const dir = map[e.key];
+  if(dir){ e.preventDefault(); move(dir); }
+});
+$("restart").addEventListener("click", () => { audio(); sfx.start(); newGame(); });
+$("lang").addEventListener("click", () => {
+  lang = lang === "id" ? "en" : "id";
+  localStorage.setItem("g2048-lang", lang); applyLang();
+});
+$("mute").addEventListener("click", () => {
+  muted = !muted;
+  localStorage.setItem("g2048-muted", muted ? "1" : "0");
+  $("mute").textContent = muted ? "🔇" : "🔊";
+  if(!muted){ audio(); sfx.start(); }
+});
+newGame();
+applyLang();
+</script>
+</body>
+</html>
